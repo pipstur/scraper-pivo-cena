@@ -13,17 +13,28 @@ Products are always fully synced either way since that table stays small.
 
 import argparse
 import sqlite3
+import tomllib
 from datetime import date
 from pathlib import Path
 
-from dotenv import load_dotenv
 from supabase import create_client, Client
-import os
 
-
-load_dotenv()
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+# Same file the Streamlit dashboard reads, so there's one place for credentials.
+SECRETS_PATH = PROJECT_ROOT / ".streamlit" / "secrets.toml"
+DEFAULT_DB_PATH = PROJECT_ROOT / "beer_prices.db"
 
 CHUNK_SIZE = 500  # rows per upsert call, keeps request payloads reasonable
+
+
+def _load_secrets() -> dict:
+    if not SECRETS_PATH.exists():
+        raise SystemExit(
+            f"Missing {SECRETS_PATH}. Copy .streamlit/secrets.toml.example to "
+            "secrets.toml and fill in your Supabase URL and keys."
+        )
+    with SECRETS_PATH.open("rb") as f:
+        return tomllib.load(f)
 
 
 def _chunked(items: list, size: int):
@@ -37,9 +48,10 @@ class SupabasePusher:
     def __init__(self, sqlite_path: str):
         self.sqlite_path = Path(sqlite_path)
 
+        secrets = _load_secrets()
         self.client: Client = create_client(
-            os.environ["SUPABASE_URL"],
-            os.environ["SUPABASE_SERVICE_ROLE_KEY"],
+            secrets["SUPABASE_URL"],
+            secrets["SUPABASE_SERVICE_ROLE_KEY"],
         )
 
     def push(self, only_date: str | None = None) -> None:
@@ -212,7 +224,9 @@ def push_sqlite_to_supabase(sqlite_path: str, only_date: str | None = None) -> N
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", default="beer_prices.db", help="Path to the local SQLite database")
+    parser.add_argument(
+        "--db", default=str(DEFAULT_DB_PATH), help="Path to the local SQLite database"
+    )
     parser.add_argument(
         "--date",
         default=None,
