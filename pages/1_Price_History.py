@@ -5,21 +5,15 @@ import rootutils
 
 rootutils.setup_root(__file__, indicator=".gitignore", pythonpath=True)
 
-from database.supabase_backend import SupabaseDatabase
-
-db = SupabaseDatabase()
+from database.supabase_backend import connect_or_stop, load_price_history, load_products
 
 st.set_page_config(page_title="Beer Prices — History", page_icon="📈", layout="wide")
 
 st.title("📈 Price History")
 
-try:
-    db.check_connection()
-except FileNotFoundError as e:
-    st.error(str(e))
-    st.stop()
+connect_or_stop()
 
-products = db.get_products()
+products = load_products()
 if products.empty:
     st.warning("No products in the database yet. Run the scraper first.")
     st.stop()
@@ -37,7 +31,7 @@ options = dict(zip(filtered["name"], filtered["id"]))
 chosen_name = st.selectbox("Select a beer", list(options.keys()))
 product_id = int(options[chosen_name])
 
-history = db.get_price_history(product_id)
+history = load_price_history(product_id)
 
 if history.empty:
     st.info("No price history recorded yet for this beer.")

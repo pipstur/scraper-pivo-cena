@@ -4,23 +4,20 @@ import rootutils
 
 rootutils.setup_root(__file__, indicator=".gitignore", pythonpath=True)
 
-from database.supabase_backend import SupabaseDatabase
-
-db = SupabaseDatabase()
-
+from database.supabase_backend import (
+    connect_or_stop,
+    load_available_dates,
+    load_best_value_leaderboard,
+    load_leaderboard,
+)
 
 st.set_page_config(page_title="Beer Prices — Leaderboard", page_icon="🍺", layout="wide")
 
 st.title("🍺 Daily Cheapest Beer Leaderboard")
 
-try:
-    db.check_connection()
-except Exception as e:
-    st.error(f"Couldn't connect to the database: {e}")
-    st.stop()
+connect_or_stop()
 
-dates = db.get_available_dates()
-print(f"Available scrape dates: {dates}")
+dates = load_available_dates()
 if not dates:
     st.warning("No price data yet. Run the scraper first.")
     st.stop()
@@ -36,9 +33,9 @@ with col3:
 by_value = rank_by == "Best value (RSD/liter)"
 
 if by_value:
-    leaderboard = db.get_best_value_leaderboard(selected_date)
+    leaderboard = load_best_value_leaderboard(selected_date)
 else:
-    leaderboard = db.get_leaderboard(selected_date)
+    leaderboard = load_leaderboard(selected_date)
 
 if search and not leaderboard.empty:
     leaderboard = leaderboard[

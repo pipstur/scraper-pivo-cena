@@ -2,17 +2,20 @@
 Supabase data access layer for the beer price dashboard.
 """
 
-from functools import lru_cache
 from urllib.parse import quote_plus
 
 import pandas as pd
 import streamlit as st
 
+from geopy.extra.rate_limiter import RateLimiter
 from geopy.geocoders import Nominatim
 from supabase import Client, create_client
 
 
 geolocator = Nominatim(user_agent="beer-price-dashboard")
+# Nominatim's usage policy allows at most 1 request per second; going faster
+# gets HTTP 429/629 responses.
+geocode = RateLimiter(geolocator.geocode, min_delay_seconds=1.1, max_retries=2)
 
 pd.set_option("future.infer_string", False)
 
@@ -63,11 +66,17 @@ def maps_search_url(shop_slug: str) -> str:
     return f"https://www.google.com/maps/search/{quote_plus(query)}"
 
 
-@lru_cache(maxsize=None)
-def get_shop_coords(shop_slug):
+@st.cache_data(show_spinner="Locating stores...")
+def get_shop_coords(shop_slug: str) -> tuple[float, float]:
+    """Geocode a chain to a point in Serbia.
+
+    Raises geopy errors on service failures, so failures aren't cached and get
+    retried on the next run; a chain that simply isn't found falls back to
+    DEFAULT_COORDS.
+    """
     query = SHOP_SEARCH_NAMES.get(shop_slug, shop_display_name(shop_slug)) + ", Serbia"
 
-    location = geolocator.geocode(
+    location = geocode(
         query,
         country_codes="rs",
         language="sr",
@@ -383,3 +392,67 @@ class SupabaseDatabase:
                 for row in response.data
             ]
         )
+
+
+# ---------------------------------------------------------------------------
+# Cached access for the Streamlit pages. New data lands once a day, so an hour
+# of caching keeps widget changes from re-querying Supabase every rerun.
+# ---------------------------------------------------------------------------
+
+CACHE_TTL_SECONDS = 3600
+
+
+@st.cache_resource(show_spinner=False)
+def get_db() -> SupabaseDatabase:
+    db = SupabaseDatabase()
+    db.check_connection()
+    return db
+
+
+def connect_or_stop() -> SupabaseDatabase:
+    """Return the shared database, or show a readable error and stop the page."""
+    try:
+        return get_db()
+    except (KeyError, FileNotFoundError):
+        st.error(
+            "Missing Supabase credentials. Copy `.streamlit/secrets.toml.example` to "
+            "`.streamlit/secrets.toml` and fill in your Supabase URL and keys."
+        )
+    except Exception as e:
+        st.error(f"Couldn't connect to Supabase: {e}")
+    st.stop()
+
+
+@st.cache_data(ttl=CACHE_TTL_SECONDS, show_spinner=False)
+def load_available_dates() -> list[str]:
+    return get_db().get_available_dates()
+
+
+@st.cache_data(ttl=CACHE_TTL_SECONDS, show_spinner="Loading prices...")
+def load_leaderboard(scrape_date: str) -> pd.DataFrame:
+    return get_db().get_leaderboard(scrape_date)
+
+
+@st.cache_data(ttl=CACHE_TTL_SECONDS, show_spinner="Loading prices...")
+def load_best_value_leaderboard(scrape_date: str) -> pd.DataFrame:
+    return get_db().get_best_value_leaderboard(scrape_date)
+
+
+@st.cache_data(ttl=CACHE_TTL_SECONDS, show_spinner=False)
+def load_products() -> pd.DataFrame:
+    return get_db().get_products()
+
+
+@st.cache_data(ttl=CACHE_TTL_SECONDS, show_spinner="Loading history...")
+def load_price_history(product_id: int) -> pd.DataFrame:
+    return get_db().get_price_history(product_id)
+
+
+@st.cache_data(ttl=CACHE_TTL_SECONDS, show_spinner=False)
+def load_all_shops() -> list[str]:
+    return get_db().get_all_shops()
+
+
+@st.cache_data(ttl=CACHE_TTL_SECONDS, show_spinner=False)
+def load_top_cheapest_for_shop(shop: str, scrape_date: str, n: int = 5) -> pd.DataFrame:
+    return get_db().get_top_cheapest_for_shop(shop, scrape_date, n)
