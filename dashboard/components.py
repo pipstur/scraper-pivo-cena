@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from datetime import date
 from html import escape
-from urllib.parse import quote
+from urllib.parse import urlencode
 
 import pandas as pd
+
+from dashboard import basket
 
 BEER_PAGE = "pivo"
 
@@ -24,8 +26,18 @@ def nice_date(iso: str) -> str:
     return f"{d.day}. {MONTHS[d.month - 1]} {d.year}."
 
 
+def page_url(page: str, **params: str) -> str:
+    """Link to one of our pages. Carries the shopping list along, since our links
+    are plain <a> tags that start a fresh session."""
+    items = basket.get()
+    if items:
+        params[basket.URL_KEY] = basket.encode(items)
+    query = urlencode(params, safe=":,")
+    return f"{page}?{query}" if query else page
+
+
 def beer_url(slug: str) -> str:
-    return f"{BEER_PAGE}?beer={quote(slug)}"
+    return page_url(BEER_PAGE, beer=slug)
 
 
 def badge(text: str, kind: str = "", title: str = "") -> str:

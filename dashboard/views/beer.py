@@ -4,6 +4,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+from dashboard import basket
 from dashboard import components as ui
 from dashboard.theme import chart_layout, palette
 from database.supabase_backend import (
@@ -72,6 +73,23 @@ st.html(
     f'<a href="{escape(info["url"])}" target="_blank">cenoteka.rs ↗</a></div>'
     f'<div class="pc-badges">{"".join(badges)}</div></div></div>'
 )
+
+in_basket = basket.get().get(slug, 0)
+add_col, basket_col = st.columns([1, 3], vertical_alignment="center")
+with add_col:
+    st.button(
+        "➕ Dodaj u korpu" if not in_basket else "➕ Dodaj još jedno",
+        on_click=basket.add,
+        args=(slug,),
+        type="primary",
+        width="stretch",
+    )
+with basket_col:
+    if in_basket:
+        st.html(
+            f'<p class="pc-sub" style="margin:0">U korpi: <b>{in_basket}</b> · '
+            f'<a href="{ui.page_url("korpa")}" target="_self">Otvori korpu →</a></p>'
+        )
 st.write("")
 
 left, right = st.columns([2, 3], gap="large")

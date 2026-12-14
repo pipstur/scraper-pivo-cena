@@ -2,6 +2,7 @@ from datetime import date, timedelta
 
 import streamlit as st
 
+from dashboard import basket
 from dashboard import components as ui
 from dashboard.data import SIZE_LARGE, SIZE_MEDIUM, SIZE_PACK, SIZE_SMALL, summarize_day
 from database.supabase_backend import load_available_dates, load_day_prices, shop_display_name
@@ -152,6 +153,8 @@ if chains:
     params["lanac"] = [slug_by_name[n] for n in chains]
 if promo_only:
     params["akcija"] = "1"
+if basket.get():
+    params[basket.URL_KEY] = basket.encode(basket.get())
 st.query_params.from_dict(params)
 
 view = beers
