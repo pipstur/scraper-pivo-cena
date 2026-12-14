@@ -49,6 +49,10 @@ SHOP_SEARCH_NAMES = {
 
 DEFAULT_COORDS = (44.0165, 20.9114)
 
+# Supabase (PostgREST) caps every response at 1000 rows, so anything that can
+# return more than that has to be fetched page by page.
+PAGE_SIZE = 1000
+
 
 def shop_display_name(slug: str) -> str:
     return SHOP_DISPLAY_NAMES.get(slug, slug.title())
@@ -88,21 +92,37 @@ class SupabaseDatabase:
         """Verify that Supabase is reachable."""
         self.client.table("products").select("id").limit(1).execute()
 
-    def get_available_dates(self) -> list[str]:
-        """Return all available scrape dates."""
+    @staticmethod
+    def _fetch_all(build_query) -> list[dict]:
+        """Run a query page by page and return all rows.
 
-        response = (
-            self.client.table("prices")
+        `build_query` must return a fresh, deterministically ordered query
+        each call (builders are mutated by .range(), so they can't be reused).
+        """
+        rows: list[dict] = []
+        start = 0
+        while True:
+            page = build_query().range(start, start + PAGE_SIZE - 1).execute().data
+            rows.extend(page)
+            if len(page) < PAGE_SIZE:
+                return rows
+            start += PAGE_SIZE
+
+    def get_available_dates(self) -> list[str]:
+        """Return all successful scrape dates, newest first.
+
+        Reads scrape_runs (one row per run) instead of scanning every price row.
+        """
+
+        rows = self._fetch_all(
+            lambda: self.client.table("scrape_runs")
             .select("scrape_date")
-            .order(
-                "scrape_date",
-                desc=True,
-            )
-            .execute()
+            .eq("status", "ok")
+            .order("scrape_date", desc=True)
         )
 
         return sorted(
-            {row["scrape_date"] for row in response.data},
+            {row["scrape_date"] for row in rows},
             reverse=True,
         )
 
@@ -117,8 +137,8 @@ class SupabaseDatabase:
     ) -> pd.DataFrame:
         """Return cheapest beer prices across shops."""
 
-        response = (
-            self.client.table("prices")
+        data = self._fetch_all(
+            lambda: self.client.table("prices")
             .select(
                 """
                 price,
@@ -133,7 +153,7 @@ class SupabaseDatabase:
                 "scrape_date",
                 scrape_date,
             )
-            .execute()
+            .order("id")
         )
 
         rows = [
@@ -143,7 +163,7 @@ class SupabaseDatabase:
                 "shop": row["shop"],
                 "price": row["price"],
             }
-            for row in response.data
+            for row in data
         ]
 
         df = pd.DataFrame(rows)
@@ -197,8 +217,8 @@ class SupabaseDatabase:
         rather than shown with a misleading price-per-liter of the raw price.
         """
 
-        response = (
-            self.client.table("prices")
+        data = self._fetch_all(
+            lambda: self.client.table("prices")
             .select(
                 """
                 price,
@@ -214,7 +234,7 @@ class SupabaseDatabase:
                 "scrape_date",
                 scrape_date,
             )
-            .execute()
+            .order("id")
         )
 
         rows = [
@@ -225,7 +245,7 @@ class SupabaseDatabase:
                 "shop": row["shop"],
                 "price": row["price"],
             }
-            for row in response.data
+            for row in data
             if row["products"]["volume_liters"]
         ]
 
@@ -277,9 +297,11 @@ class SupabaseDatabase:
     def get_products(self) -> pd.DataFrame:
         """Return all products."""
 
-        response = self.client.table("products").select("id,name,slug").order("name").execute()
+        data = self._fetch_all(
+            lambda: self.client.table("products").select("id,name,slug").order("name").order("id")
+        )
 
-        return pd.DataFrame(response.data)
+        return pd.DataFrame(data)
 
     def get_price_history(
         self,
@@ -287,18 +309,18 @@ class SupabaseDatabase:
     ) -> pd.DataFrame:
         """Return historical prices for a product."""
 
-        response = (
-            self.client.table("prices")
+        data = self._fetch_all(
+            lambda: self.client.table("prices")
             .select("scrape_date,shop,price")
             .eq(
                 "product_id",
                 product_id,
             )
             .order("scrape_date")
-            .execute()
+            .order("id")
         )
 
-        df = pd.DataFrame(response.data)
+        df = pd.DataFrame(data)
 
         if not df.empty:
             df["shop_display"] = df["shop"].apply(shop_display_name)
@@ -307,11 +329,20 @@ class SupabaseDatabase:
         return df
 
     def get_all_shops(self) -> list[str]:
-        """Return all shops present in prices."""
+        """Return all shops present in the latest scrape."""
 
-        response = self.client.table("prices").select("shop").execute()
+        latest_date = self.get_latest_date()
+        if latest_date is None:
+            return []
 
-        return sorted({row["shop"] for row in response.data})
+        rows = self._fetch_all(
+            lambda: self.client.table("prices")
+            .select("shop")
+            .eq("scrape_date", latest_date)
+            .order("id")
+        )
+
+        return sorted({row["shop"] for row in rows})
 
     def get_top_cheapest_for_shop(
         self,
