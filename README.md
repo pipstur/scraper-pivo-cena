@@ -6,7 +6,11 @@ It has three parts:
 
 1. **Scraper** (`scraper/`): collects every beer and its price at every shop once a day, and saves them to a local SQLite database (`beer_prices.db`).
 2. **Pusher** (`database/supabase_pusher.py`): copies that day's data from SQLite to Supabase.
-3. **Dashboard** (`app.py`, `pages/`): a Streamlit app that reads from Supabase. It has the cheapest-beer leaderboard, price history per beer, and a map of the store chains.
+3. **Dashboard** (`app.py`, `dashboard/`): a Streamlit app in Serbian that reads from Supabase. It has four pages:
+   - **Danas**: today's cheapest beers as cards, with search, size and chain filters, and the change over the last 7 days.
+   - **Pivo**: one beer's prices at every chain today, plus its price history. You can link straight to a beer with `/pivo?beer=<slug>`.
+   - **Lanci**: how each chain's prices compare to the market average, and each chain's best deals.
+   - **Mapa**: a map of the chains with each chain's cheapest beers.
 
 `run_daily.sh` runs steps 1 and 2 together and is meant to be run by cron.
 
@@ -103,8 +107,12 @@ scraper/
 database/
   supabase_pusher.py   # SQLite -> Supabase
   supabase_backend.py  # Supabase reads for the dashboard
-app.py                 # dashboard: leaderboard
-pages/                 # dashboard: price history, store map
+app.py                 # dashboard entry point: theme, navigation
+dashboard/
+  views/               # one file per page (danas, pivo, lanci, mapa)
+  data.py              # per-beer and per-chain calculations
+  components.py        # HTML cards, tiles and lists
+  theme.py, style.css  # colors (light and dark) and styling
 run_daily.sh           # cron wrapper
 ```
 
