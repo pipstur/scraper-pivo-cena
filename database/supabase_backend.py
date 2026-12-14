@@ -2,20 +2,11 @@
 Supabase data access layer for the beer price dashboard.
 """
 
-from urllib.parse import quote_plus
-
 import pandas as pd
 import streamlit as st
 
-from geopy.extra.rate_limiter import RateLimiter
-from geopy.geocoders import Nominatim
 from supabase import Client, create_client
 
-
-geolocator = Nominatim(user_agent="beer-price-dashboard")
-# Nominatim's usage policy allows at most 1 request per second; going faster
-# gets HTTP 429/629 responses.
-geocode = RateLimiter(geolocator.geocode, min_delay_seconds=1.1, max_retries=2)
 
 pd.set_option("future.infer_string", False)
 
@@ -39,26 +30,6 @@ SHOP_DISPLAY_NAMES = {
     "ananas": "Ananas",
 }
 
-SHOP_SEARCH_NAMES = {
-    "lidl": "Lidl supermarket",
-    "dis": "DIS supermarket",
-    "univerexport": "Univerexport supermarket",
-    "maxi": "Maxi supermarket",
-    "tempo": "Mega Maxi supermarket",
-    "idea": "IDEA supermarket",
-    "roda": "Roda supermarket",
-    "probar": "ProBar supermarket",
-    "aman": "Aman supermarket",
-    "persu": "PerSu supermarket",
-    "gomex": "Gomex supermarket",
-    "nis": "NIS Petrol",
-    "aroma": "Aroma market",
-    "sunce": "Sunce supermarket",
-    "super": "Super Vero",
-}
-
-DEFAULT_COORDS = (44.0165, 20.9114)
-
 # Supabase (PostgREST) caps every response at 1000 rows, so anything that can
 # return more than that has to be fetched page by page.
 PAGE_SIZE = 1000
@@ -66,33 +37,6 @@ PAGE_SIZE = 1000
 
 def shop_display_name(slug: str) -> str:
     return SHOP_DISPLAY_NAMES.get(slug, slug.title())
-
-
-def maps_search_url(shop_slug: str) -> str:
-    query = f"{shop_display_name(shop_slug)} Serbia"
-    return f"https://www.google.com/maps/search/{quote_plus(query)}"
-
-
-@st.cache_data(show_spinner="Tražim lokacije prodavnica...")
-def get_shop_coords(shop_slug: str) -> tuple[float, float]:
-    """Geocode a chain to a point in Serbia.
-
-    Raises geopy errors on service failures, so failures aren't cached and get
-    retried on the next run; a chain that simply isn't found falls back to
-    DEFAULT_COORDS.
-    """
-    query = SHOP_SEARCH_NAMES.get(shop_slug, shop_display_name(shop_slug)) + ", Serbia"
-
-    location = geocode(
-        query,
-        country_codes="rs",
-        language="sr",
-    )
-
-    if location:
-        return location.latitude, location.longitude
-
-    return DEFAULT_COORDS
 
 
 class SupabaseDatabase:
