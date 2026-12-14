@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
-# Runs the full daily pipeline: scrape_beer.py, then push_supabase.py.
+# Runs the full daily pipeline: the scraper (python -m scraper), then
+# database/supabase_pusher.py.
 # Meant to be triggered once a day by cron.
 #
 # Usage (from crontab): /full/path/to/run_daily.sh
@@ -43,10 +44,10 @@ cd "$PROJECT_DIR"
     echo "=== Daily run started: $(date -Iseconds) ==="
 
     echo ""
-    echo "--- Step 1/2: scraper.py ---"
-    "$PYTHON_BIN" scraper.py
+    echo "--- Step 1/2: python -m scraper ---"
+    "$PYTHON_BIN" -m scraper
     SCRAPE_EXIT=$?
-    echo "scraper.py exited with code ${SCRAPE_EXIT}"
+    echo "scraper exited with code ${SCRAPE_EXIT}"
 
     echo ""
     echo "--- Step 2/2: supabase_pusher.py ---"

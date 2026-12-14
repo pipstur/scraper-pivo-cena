@@ -4,7 +4,7 @@ import time
 
 import requests
 
-from config import (
+from scraper.config import (
     BASE_BACKOFF,
     BASE_URL,
     HEADERS,
@@ -33,14 +33,15 @@ class CenotekaClient:
         """
         Fetch a page.
 
-        Returns the page HTML or None if the page cannot be retrieved.
-        Rate limiting is handled transparently.
+        Returns the page HTML or None if the page cannot be retrieved, which
+        the caller treats as "skip this one for today". HTTP 429 is waited out
+        and retried (honoring Retry-After when the server sends it).
         """
         for attempt in range(1, MAX_RATE_LIMIT_RETRIES + 1):
             try:
                 response = self._session.get(url, timeout=REQUEST_TIMEOUT)
             except requests.RequestException as exc:
-                print(f"Network error while fetching {url}: {exc}")
+                print(f"  ! Network error fetching {url}: {exc}")
                 return None
 
             if response.status_code == 200:
@@ -53,10 +54,10 @@ class CenotekaClient:
                 self._wait_for_retry(response, attempt, url)
                 continue
 
-            print(f"Unexpected status code {response.status_code} for {url}")
+            print(f"  ! Unexpected status {response.status_code} for {url}")
             return None
 
-        print(f"Exceeded retry limit while fetching {url}")
+        print(f"  ! Giving up on {url} after {MAX_RATE_LIMIT_RETRIES} rate-limit retries")
         return None
 
     @staticmethod
@@ -73,9 +74,9 @@ class CenotekaClient:
             delay = BASE_BACKOFF * attempt
 
         print(
-            f"Rate limited while fetching {url} "
-            f"(attempt {attempt}/{MAX_RATE_LIMIT_RETRIES}). "
-            f"Retrying in {delay:.0f}s..."
+            f"  ! 429 rate limited on {url} "
+            f"(attempt {attempt}/{MAX_RATE_LIMIT_RETRIES}), "
+            f"waiting {delay:.0f}s ..."
         )
 
         time.sleep(delay)
