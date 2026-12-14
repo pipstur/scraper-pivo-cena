@@ -1,0 +1,19 @@
+[theme]
+baseRadius = "0.6rem"
+showWidgetBorder = true
+
+[theme.light]
+primaryColor = "#b45309"
+backgroundColor = "#fffdf8"
+secondaryBackgroundColor = "#f6f0e4"
+textColor = "#1f1a14"
+borderColor = "#e8dfcf"
+linkColor = "#b45309"
+
+[theme.dark]
+primaryColor = "#f5a524"
+backgroundColor = "#16130f"
+secondaryBackgroundColor = "#221d17"
+textColor = "#f3eee6"
+borderColor = "#3a3229"
+linkColor = "#f5a524"

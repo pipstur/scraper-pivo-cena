@@ -22,17 +22,21 @@ pd.set_option("future.infer_string", False)
 
 SHOP_DISPLAY_NAMES = {
     "lidl": "Lidl",
-    "dis": "DIS",
+    "dis": "Dis",
     "univerexport": "Univerexport",
     "maxi": "Maxi",
-    "idea": "IDEA",
+    "idea": "Idea",
     "roda": "Roda",
     "tempo": "Mega Maxi",
     "probar": "Probar",
     "aman": "Aman",
-    "persu": "Persu",
+    "persu": "PerSu",
     "gomex": "Gomex",
     "nis": "NIS Petrol",
+    "aroma": "Aroma",
+    "sunce": "Sunce",
+    "super": "Super Vero",
+    "ananas": "Ananas",
 }
 
 SHOP_SEARCH_NAMES = {
@@ -48,6 +52,9 @@ SHOP_SEARCH_NAMES = {
     "persu": "PerSu supermarket",
     "gomex": "Gomex supermarket",
     "nis": "NIS Petrol",
+    "aroma": "Aroma market",
+    "sunce": "Sunce supermarket",
+    "super": "Super Vero",
 }
 
 DEFAULT_COORDS = (44.0165, 20.9114)
@@ -66,7 +73,7 @@ def maps_search_url(shop_slug: str) -> str:
     return f"https://www.google.com/maps/search/{quote_plus(query)}"
 
 
-@st.cache_data(show_spinner="Locating stores...")
+@st.cache_data(show_spinner="Tražim lokacije prodavnica...")
 def get_shop_coords(shop_slug: str) -> tuple[float, float]:
     """Geocode a chain to a point in Serbia.
 
@@ -141,168 +148,48 @@ class SupabaseDatabase:
         dates = self.get_available_dates()
         return dates[0] if dates else None
 
-    def get_leaderboard(
-        self,
-        scrape_date: str,
-    ) -> pd.DataFrame:
-        """Return cheapest beer prices across shops."""
+    def get_day_prices(self, scrape_date: str) -> pd.DataFrame:
+        """Return every (product, shop) price for one scrape date, with product info.
 
-        data = self._fetch_all(
-            lambda: self.client.table("prices")
-            .select(
-                """
-                price,
-                shop,
-                products(
-                    name,
-                    url
-                )
-                """
-            )
-            .eq(
-                "scrape_date",
-                scrape_date,
-            )
-            .order("id")
-        )
-
-        rows = [
-            {
-                "product_name": row["products"]["name"],
-                "product_url": row["products"]["url"],
-                "shop": row["shop"],
-                "price": row["price"],
-            }
-            for row in data
-        ]
-
-        df = pd.DataFrame(rows)
-
-        if df.empty:
-            return df
-
-        min_price = df.groupby("product_name")["price"].transform("min")
-
-        cheapest = df[df["price"] == min_price].copy()
-
-        grouped = (
-            cheapest.groupby(
-                [
-                    "product_name",
-                    "product_url",
-                    "price",
-                ]
-            )["shop"]
-            .apply(lambda shops: sorted(set(shops)))
-            .reset_index()
-        )
-
-        grouped["shop_display"] = grouped["shop"].apply(
-            lambda shops: ", ".join(shop_display_name(shop) for shop in shops)
-        )
-
-        grouped["maps_url"] = grouped["shop"].apply(lambda shops: maps_search_url(shops[0]))
-
-        grouped = grouped.sort_values("price").reset_index(drop=True)
-
-        return grouped[
-            [
-                "product_name",
-                "product_url",
-                "price",
-                "shop_display",
-                "maps_url",
-            ]
-        ]
-
-    def get_best_value_leaderboard(
-        self,
-        scrape_date: str,
-    ) -> pd.DataFrame:
-        """Return cheapest price-per-liter across shops.
-
-        Only includes products where volume_liters is known (parsed from the
-        product name at scrape time) -- a product with no detectable volume
-        can't be compared on a per-liter basis, so it's silently excluded
-        rather than shown with a misleading price-per-liter of the raw price.
+        One row per price: product_id, slug, name, url, image_url,
+        volume_liters, shop, price, promo, discount.
         """
 
         data = self._fetch_all(
             lambda: self.client.table("prices")
             .select(
                 """
-                price,
+                product_id,
                 shop,
+                price,
+                promo,
+                discount,
                 products(
+                    slug,
                     name,
                     url,
+                    image_url,
                     volume_liters
                 )
                 """
             )
-            .eq(
-                "scrape_date",
-                scrape_date,
-            )
+            .eq("scrape_date", scrape_date)
             .order("id")
         )
 
         rows = [
             {
-                "product_name": row["products"]["name"],
-                "product_url": row["products"]["url"],
-                "volume_liters": row["products"]["volume_liters"],
+                "product_id": row["product_id"],
                 "shop": row["shop"],
                 "price": row["price"],
+                "promo": bool(row["promo"]),
+                "discount": row["discount"],
+                **row["products"],
             }
             for row in data
-            if row["products"]["volume_liters"]
         ]
 
-        df = pd.DataFrame(rows)
-
-        if df.empty:
-            return df
-
-        df["price_per_liter"] = df["price"] / df["volume_liters"]
-
-        min_ppl = df.groupby("product_name")["price_per_liter"].transform("min")
-
-        cheapest = df[df["price_per_liter"] == min_ppl].copy()
-
-        grouped = (
-            cheapest.groupby(
-                [
-                    "product_name",
-                    "product_url",
-                    "volume_liters",
-                    "price",
-                    "price_per_liter",
-                ]
-            )["shop"]
-            .apply(lambda shops: sorted(set(shops)))
-            .reset_index()
-        )
-
-        grouped["shop_display"] = grouped["shop"].apply(
-            lambda shops: ", ".join(shop_display_name(shop) for shop in shops)
-        )
-
-        grouped["maps_url"] = grouped["shop"].apply(lambda shops: maps_search_url(shops[0]))
-
-        grouped = grouped.sort_values("price_per_liter").reset_index(drop=True)
-
-        return grouped[
-            [
-                "product_name",
-                "product_url",
-                "volume_liters",
-                "price",
-                "price_per_liter",
-                "shop_display",
-                "maps_url",
-            ]
-        ]
+        return pd.DataFrame(rows)
 
     def get_products(self) -> pd.DataFrame:
         """Return all products."""
@@ -338,61 +225,6 @@ class SupabaseDatabase:
 
         return df
 
-    def get_all_shops(self) -> list[str]:
-        """Return all shops present in the latest scrape."""
-
-        latest_date = self.get_latest_date()
-        if latest_date is None:
-            return []
-
-        rows = self._fetch_all(
-            lambda: self.client.table("prices")
-            .select("shop")
-            .eq("scrape_date", latest_date)
-            .order("id")
-        )
-
-        return sorted({row["shop"] for row in rows})
-
-    def get_top_cheapest_for_shop(
-        self,
-        shop: str,
-        scrape_date: str,
-        n: int = 5,
-    ) -> pd.DataFrame:
-        """Return cheapest beers for a shop on a date."""
-
-        response = (
-            self.client.table("prices")
-            .select(
-                """
-                price,
-                products(name)
-                """
-            )
-            .eq(
-                "shop",
-                shop,
-            )
-            .eq(
-                "scrape_date",
-                scrape_date,
-            )
-            .order("price")
-            .limit(n)
-            .execute()
-        )
-
-        return pd.DataFrame(
-            [
-                {
-                    "product_name": row["products"]["name"],
-                    "price": row["price"],
-                }
-                for row in response.data
-            ]
-        )
-
 
 # ---------------------------------------------------------------------------
 # Cached access for the Streamlit pages. New data lands once a day, so an hour
@@ -415,11 +247,11 @@ def connect_or_stop() -> SupabaseDatabase:
         return get_db()
     except (KeyError, FileNotFoundError):
         st.error(
-            "Missing Supabase credentials. Copy `.streamlit/secrets.toml.example` to "
-            "`.streamlit/secrets.toml` and fill in your Supabase URL and keys."
+            "Nedostaju Supabase podaci za pristup. Kopiraj `.streamlit/secrets.toml.example` "
+            "u `.streamlit/secrets.toml` i upiši Supabase URL i ključeve."
         )
     except Exception as e:
-        st.error(f"Couldn't connect to Supabase: {e}")
+        st.error(f"Povezivanje sa Supabase nije uspelo: {e}")
     st.stop()
 
 
@@ -428,14 +260,9 @@ def load_available_dates() -> list[str]:
     return get_db().get_available_dates()
 
 
-@st.cache_data(ttl=CACHE_TTL_SECONDS, show_spinner="Loading prices...")
-def load_leaderboard(scrape_date: str) -> pd.DataFrame:
-    return get_db().get_leaderboard(scrape_date)
-
-
-@st.cache_data(ttl=CACHE_TTL_SECONDS, show_spinner="Loading prices...")
-def load_best_value_leaderboard(scrape_date: str) -> pd.DataFrame:
-    return get_db().get_best_value_leaderboard(scrape_date)
+@st.cache_data(ttl=CACHE_TTL_SECONDS, show_spinner="Učitavam cene...")
+def load_day_prices(scrape_date: str) -> pd.DataFrame:
+    return get_db().get_day_prices(scrape_date)
 
 
 @st.cache_data(ttl=CACHE_TTL_SECONDS, show_spinner=False)
@@ -443,16 +270,6 @@ def load_products() -> pd.DataFrame:
     return get_db().get_products()
 
 
-@st.cache_data(ttl=CACHE_TTL_SECONDS, show_spinner="Loading history...")
+@st.cache_data(ttl=CACHE_TTL_SECONDS, show_spinner="Učitavam istoriju cena...")
 def load_price_history(product_id: int) -> pd.DataFrame:
     return get_db().get_price_history(product_id)
-
-
-@st.cache_data(ttl=CACHE_TTL_SECONDS, show_spinner=False)
-def load_all_shops() -> list[str]:
-    return get_db().get_all_shops()
-
-
-@st.cache_data(ttl=CACHE_TTL_SECONDS, show_spinner=False)
-def load_top_cheapest_for_shop(shop: str, scrape_date: str, n: int = 5) -> pd.DataFrame:
-    return get_db().get_top_cheapest_for_shop(shop, scrape_date, n)
