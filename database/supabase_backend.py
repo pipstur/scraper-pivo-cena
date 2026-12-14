@@ -109,15 +109,16 @@ class SupabaseDatabase:
             start += PAGE_SIZE
 
     def get_available_dates(self) -> list[str]:
-        """Return all successful scrape dates, newest first.
+        """Return all scrape dates that have price data, newest first.
 
         Reads scrape_runs (one row per run) instead of scanning every price row.
+        "partial" runs still recorded prices, so they count; "failed" runs didn't.
         """
 
         rows = self._fetch_all(
             lambda: self.client.table("scrape_runs")
             .select("scrape_date")
-            .eq("status", "ok")
+            .in_("status", ["ok", "partial"])
             .order("scrape_date", desc=True)
         )
 
