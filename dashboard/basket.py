@@ -8,6 +8,8 @@ plain <a> tags), refreshes and shared links, in the URL as
 
 from __future__ import annotations
 
+from itertools import combinations
+
 import pandas as pd
 import streamlit as st
 
@@ -132,3 +134,27 @@ def cheapest_split(
     return best[
         ["slug", "name", "image_url", "quantity", "shop", "chain", "price", "line", "promo"]
     ]
+
+
+def best_pair(
+    day: pd.DataFrame, basket: dict[str, int], prefer: str | None = None
+) -> pd.DataFrame:
+    """Cheapest way to buy the whole basket in at most two chains.
+
+    The full cheapest split often needs 4+ stores; two chains usually get most
+    of the savings. Returns the split restricted to the best pair (same columns
+    as cheapest_split), or an empty frame when no pair carries every beer.
+    """
+    rows = day[day["slug"].isin(basket)]
+    wanted = rows["slug"].nunique()
+    slugs_by_shop = rows.groupby("shop")["slug"].agg(set)
+
+    best_total, best_split = None, pd.DataFrame()
+    for a, b in combinations(sorted(slugs_by_shop.index), 2):
+        if len(slugs_by_shop[a] | slugs_by_shop[b]) < wanted:
+            continue
+        split = cheapest_split(rows[rows["shop"].isin([a, b])], basket, prefer)
+        total = split["line"].sum()
+        if best_total is None or total < best_total - 1e-9:
+            best_total, best_split = total, split
+    return best_split

@@ -46,9 +46,19 @@ st.selectbox(
 
 if not items:
     st.html(
-        '<div class="pc-empty">Korpa je prazna. Dodaj pivo iznad, ili klikni '
-        "„Dodaj u korpu” na stranici bilo kog piva.</div>"
+        '<div class="pc-empty">Korpa je prazna. Dodaj pivo iznad, klikni „Dodaj u korpu” '
+        "na stranici bilo kog piva, ili kreni od nekog od ovih:</div>"
     )
+    # The beers sold in the most chains: a sensible starting point for most lists
+    popular = day.groupby("slug")["shop"].nunique().sort_values(ascending=False).head(8).index
+    with st.container(horizontal=True, horizontal_alignment="center", gap="small"):
+        for slug in popular:
+            st.button(
+                f"➕ {beers.at[slug, 'name']}",
+                key=f"quick_{slug}",
+                on_click=basket.add,
+                args=(slug,),
+            )
     st.stop()
 
 # Beers that disappeared from cenoteka keep their spot but can't be priced today
@@ -95,13 +105,47 @@ if not priced:
         st.info("Nijedno pivo iz korpe trenutno nema cenu na cenoteka.rs.")
     st.stop()
 
+
 # --- Where to buy ------------------------------------------------------------
+def _stops(n: int) -> str:
+    return f"{n} {'lanac' if n == 1 else 'lanca' if n < 5 else 'lanaca'}"
+
+
+def _split_html(split) -> str:
+    """The split grouped per chain, each chain linking to its stores on the map."""
+    groups = []
+    for shop, group in split.groupby("shop", sort=False):
+        lines = "".join(
+            f'<div class="pc-row"><span class="pc-row-label">{row.quantity}× {escape(row.name)}'
+            f"{' ' + ui.badge('Akcija') if row.promo else ''}</span>"
+            f'<span class="pc-row-value">{ui.rsd(row.line)}</span></div>'
+            for row in group.itertuples()
+        )
+        groups.append(
+            '<div class="pc-list no-bars pc-split"><div class="pc-split-head">'
+            f'<a href="{ui.page_url("mapa", lanac=shop)}" target="_self">'
+            f"{escape(group['chain'].iloc[0])}</a>"
+            f"<span>{ui.rsd(group['line'].sum())} RSD</span></div>{lines}</div>"
+        )
+    return "".join(groups)
+
+
 chains = basket.chain_totals(day, priced)
 complete = chains[chains["complete"]]
 best = complete.iloc[0] if not complete.empty else None
-split = basket.cheapest_split(day, priced, prefer=best["shop"] if best is not None else None)
-split_total = split["line"].sum()
-split_stops = split["shop"].nunique()
+prefer = best["shop"] if best is not None else None
+
+# Splitting only makes sense when it actually saves something over fewer stops.
+single_total = best["total"] if best is not None else None
+pair = basket.best_pair(day, priced, prefer)
+if pair.empty or (single_total is not None and pair["line"].sum() > single_total - 0.5):
+    pair = None
+full = basket.cheapest_split(day, priced, prefer)
+baseline = pair["line"].sum() if pair is not None else single_total
+if full["shop"].nunique() <= (2 if pair is not None else 1) or (
+    baseline is not None and full["line"].sum() > baseline - 0.5
+):
+    full = None
 
 with result_col:
     st.subheader("Gde kupiti", anchor=False)
@@ -131,14 +175,27 @@ with result_col:
                 f"najviše ima {top['name']}",
             )
         )
-    extra = f" · {ui.rsd(best['total'] - split_total, 0)} RSD manje" if best is not None else ""
-    highlights.append(
-        ui.tile(
-            "Najjeftinije u više lanaca" if split_stops > 1 else "Najjeftinija kombinacija",
-            f"{ui.rsd(split_total)} <small>RSD</small>",
-            f"{split_stops} {'lanac' if split_stops == 1 else 'lanca' if split_stops < 5 else 'lanaca'}{extra}",
+    if pair is not None:
+        pair_names = " + ".join(pair.drop_duplicates("shop")["chain"])
+        less = (
+            f"{ui.rsd(single_total - pair['line'].sum(), 0)} RSD manje nego u jednom lancu"
+            if single_total is not None
+            else "jedino tako možeš kupiti sve"
         )
-    )
+        highlights.append(
+            ui.tile(
+                f"U dva lanca: {pair_names}",
+                f"{ui.rsd(pair['line'].sum())} <small>RSD</small>",
+                less,
+            )
+        )
+    elif full is not None:
+        highlights.append(
+            ui.tile(
+                f"Najjeftinije u više lanaca ({_stops(full['shop'].nunique())})",
+                f"{ui.rsd(full['line'].sum())} <small>RSD</small>",
+            )
+        )
     st.html(ui.tiles(highlights))
 
     if unpriced:
@@ -146,28 +203,28 @@ with result_col:
 
     # Every chain, complete ones first
     rows = []
-    best_total = best["total"] if best is not None else None
     for row in chains.itertuples():
         if row.complete:
-            diff = row.total - best_total if best_total is not None else 0
+            diff = row.total - single_total
             extra_html = (
                 "<small>najjeftinije</small>"
                 if diff < 0.005
                 else f"<small>+{ui.rsd(diff, 0)}</small>"
             )
             label = f"<b>{escape(row.name)}</b>"
+            value = f"{ui.rsd(row.total)}{extra_html}"
         else:
-            extra_html = f"<small>{row.n_items}/{len(priced)}</small>"
-            label = f"{escape(row.name)}<div class=\"pc-meta\">nema: {escape(', '.join(row.missing))}</div>"
+            missing = escape(", ".join(row.missing))
+            label = f'{escape(row.name)}<div class="pc-meta">nema: {missing}</div>'
+            # Incomplete baskets aren't comparable, so their totals are muted
+            value = (
+                f'<span class="pc-muted">{ui.rsd(row.total)}</span>'
+                f"<small>{row.n_items}/{len(priced)}</small>"
+            )
         rows.append(
             {
                 "label_html": label,
-                # Incomplete baskets aren't comparable, so their totals are muted
-                "value_html": (
-                    f"{ui.rsd(row.total)}{extra_html}"
-                    if row.complete
-                    else f'<span class="pc-muted">{ui.rsd(row.total)}</span>{extra_html}'
-                ),
+                "value_html": value,
                 "fraction": None,
                 "href": ui.page_url("mapa", lanac=row.shop),
             }
@@ -175,21 +232,15 @@ with result_col:
     st.html(ui.bar_list(rows))
     st.caption("Klikni na lanac da vidiš njegove prodavnice na mapi.")
 
-    # Cheapest split, grouped by chain
-    if split_stops > 1:
-        st.subheader("Najjeftinije po lancima", anchor=False)
-        groups = []
-        for shop, group in split.groupby("shop", sort=False):
-            lines = "".join(
-                f'<div class="pc-row"><span class="pc-row-label">{row.quantity}× {escape(row.name)}'
-                f'{" " + ui.badge("Akcija") if row.promo else ""}</span>'
-                f'<span class="pc-row-value">{ui.rsd(row.line)}</span></div>'
-                for row in group.itertuples()
-            )
-            groups.append(
-                f'<div class="pc-list no-bars pc-split">'
-                f'<div class="pc-split-head"><a href="{ui.page_url("mapa", lanac=shop)}" target="_self">'
-                f"{escape(group['chain'].iloc[0])}</a><span>{ui.rsd(group['line'].sum())} RSD</span></div>"
-                f"{lines}</div>"
-            )
-        st.html("".join(groups))
+    if pair is not None:
+        st.subheader("Podela na dva lanca", anchor=False)
+        st.html(_split_html(pair))
+
+    if full is not None:
+        extra_saving = (baseline or full["line"].sum()) - full["line"].sum()
+        label = f"Najjeftinije moguće: {_stops(full['shop'].nunique())}, {ui.rsd(full['line'].sum())} RSD"
+        if baseline is not None:
+            label += f" (još {ui.rsd(extra_saving, 0)} RSD manje)"
+        # Collapsed when there's a two-chain option: few people visit 4+ stores
+        with st.expander(label, expanded=pair is None):
+            st.html(_split_html(full))
