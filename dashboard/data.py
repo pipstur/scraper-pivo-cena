@@ -33,8 +33,8 @@ def summarize_day(day: pd.DataFrame, previous_day: pd.DataFrame | None = None) -
     """One row per beer: best price, where, price per liter, change vs previous day.
 
     Columns: product_id, slug, name, image_url, volume_liters, size, best_price,
-    best_shops (list of display names), n_shops, max_price, promo, discount,
-    price_per_liter, change_pct (None when there's no previous price).
+    best_shops (list of display names), n_shops, max_price, max_shop, promo,
+    discount, price_per_liter, change_pct (None when there's no previous price).
     """
     if day.empty:
         return pd.DataFrame()
@@ -51,6 +51,8 @@ def summarize_day(day: pd.DataFrame, previous_day: pd.DataFrame | None = None) -
         n_shops=("shop", "nunique"),
         max_price=("price", "max"),
     )
+    priciest = day.loc[day.groupby("product_id")["price"].idxmax(), ["product_id", "shop"]]
+    spread["max_shop"] = priciest.set_index("product_id")["shop"].map(shop_display_name)
     info = day.drop_duplicates("product_id").set_index("product_id")[
         ["slug", "name", "image_url", "volume_liters", "discount"]
     ]

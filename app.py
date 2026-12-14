@@ -18,4 +18,12 @@ pages = [
     st.Page("dashboard/views/store_map.py", title="Mapa", icon="🗺️", url_path="mapa"),
 ]
 
-st.navigation(pages, position="top").run()
+page = st.navigation(pages, position="top")
+
+# Streamlit folds the top navigation into a hidden side menu on phones;
+# this row (CSS shows it only on narrow screens) keeps the pages one tap away.
+with st.container(horizontal=True, key="mobile_nav", gap="small"):
+    for p in pages:
+        st.page_link(p)
+
+page.run()

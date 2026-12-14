@@ -28,8 +28,9 @@ def beer_url(slug: str) -> str:
     return f"{BEER_PAGE}?beer={quote(slug)}"
 
 
-def badge(text: str, kind: str = "") -> str:
-    return f'<span class="pc-badge {kind}">{escape(text)}</span>'
+def badge(text: str, kind: str = "", title: str = "") -> str:
+    title_attr = f' title="{escape(title)}"' if title else ""
+    return f'<span class="pc-badge {kind}"{title_attr}>{escape(text)}</span>'
 
 
 def change_badge(change_pct) -> str:
@@ -73,15 +74,18 @@ def beer_card(row) -> str:
     badges = []
     if row.promo:
         badges.append(badge("Akcija"))
-    if row.discount:
-        badges.append(badge(row.discount, "neutral"))
+    if row.n_shops > 1 and row.max_price > row.best_price:
+        saving = (row.max_price - row.best_price) / row.max_price * 100
+        badges.append(
+            badge(
+                f"ušteda {saving:.0f}%",
+                "neutral",
+                f"U odnosu na najskuplji lanac: {row.max_shop}, {rsd(row.max_price)} RSD",
+            )
+        )
     badges.append(change_badge(row.change_pct))
 
-    shops = ", ".join(row.best_shops)
-    if row.n_shops > 1 and row.max_price > row.best_price:
-        where = f"<b>{escape(shops)}</b> · do {rsd(row.max_price - row.best_price, 0)} RSD skuplje drugde"
-    else:
-        where = f"<b>{escape(shops)}</b>"
+    where = f"<b>{escape(', '.join(row.best_shops))}</b>"
 
     ppl = ""
     if row.price_per_liter and not pd.isna(row.price_per_liter):

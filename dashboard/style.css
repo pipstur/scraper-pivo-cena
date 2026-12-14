@@ -336,6 +336,18 @@ a.pc-row:hover .pc-row-label {
   color: var(--pc-muted);
 }
 
+.st-key-mobile_nav {
+  display: none !important;
+}
+
+/* Streamlit collapses its top navigation below 768px */
+@media (max-width: 767px) {
+  .st-key-mobile_nav {
+    display: flex !important;
+    flex-wrap: wrap;
+  }
+}
+
 @media (max-width: 640px) {
   [data-testid="stMainBlockContainer"] {
     padding-left: 1rem;
