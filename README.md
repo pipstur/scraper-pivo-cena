@@ -10,7 +10,7 @@ It has three parts:
    - **Danas**: today's cheapest beers as cards, with search, size and chain filters, and the change over the last 7 days.
    - **Pivo**: one beer's prices at every chain today, plus its price history. You can link straight to a beer with `/pivo?beer=<slug>`.
    - **Lanci**: how each chain's prices compare to the market average, and each chain's best deals.
-   - **Mapa**: a map of the chains with each chain's cheapest beers.
+   - **Mapa**: every store of a chain on a map (about 1,900 stores from OpenStreetMap), with the store's address, a Google Maps link, and the chain's cheapest beers.
 
 `run_daily.sh` runs steps 1 and 2 together and is meant to be run by cron.
 
@@ -113,11 +113,12 @@ dashboard/
   data.py              # per-beer and per-chain calculations
   components.py        # HTML cards, tiles and lists
   theme.py, style.css  # colors (light and dark) and styling
+  stores.py            # store locations from OpenStreetMap -> stores.json
 run_daily.sh           # cron wrapper
 ```
 
 ## Limitations
 
 - Prices are per chain, not per store. cenoteka.rs doesn't say which branch a price came from.
-- The store map geocodes one location per chain, so each marker shows roughly where a chain is, not every branch.
+- Store locations come from OpenStreetMap, so a few stores may be missing or already closed. Refresh them with `python -m dashboard.stores` (the result is saved to `dashboard/stores.json`; commit it).
 - Volume (and so price per liter) is parsed from the product name. Products with unusual names may not have a volume.
