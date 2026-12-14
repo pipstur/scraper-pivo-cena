@@ -1,11 +1,19 @@
 """
 Push local SQLite scraper data to Supabase.
 
-Reads products and prices from a SQLite database and synchronizes them
-with the Supabase PostgreSQL database.
+Reads products, prices, and scrape_runs from a SQLite database and
+synchronizes them with the Supabase PostgreSQL database.
+
+By default (no date given) it pushes the FULL history -- use this once for
+the initial sync. For the daily scheduled run, pass --date (or call
+push_sqlite_to_supabase with only_date=...) so it only pushes that day's
+prices/scrape_runs instead of re-sending the whole history every time.
+Products are always fully synced either way since that table stays small.
 """
 
+import argparse
 import sqlite3
+from datetime import date
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -14,6 +22,13 @@ import os
 
 
 load_dotenv()
+
+CHUNK_SIZE = 500  # rows per upsert call, keeps request payloads reasonable
+
+
+def _chunked(items: list, size: int):
+    for i in range(0, len(items), size):
+        yield items[i : i + size]
 
 
 class SupabasePusher:
@@ -27,169 +42,193 @@ class SupabasePusher:
             os.environ["SUPABASE_SERVICE_ROLE_KEY"],
         )
 
-    def push(self) -> None:
-        """Push all local data to Supabase."""
+    def push(self, only_date: str | None = None) -> None:
+        """
+        Push local data to Supabase.
+
+        Args:
+            only_date: if given (YYYY-MM-DD), only prices and scrape_runs for
+                that scrape_date are pushed -- use this for the daily
+                scheduled run. If None, ALL history is pushed -- use this
+                for the first sync, or an occasional full re-sync.
+                Products are always pushed in full regardless, since that
+                table is small and needs to stay current (name/image/volume
+                can change).
+        """
         with sqlite3.connect(self.sqlite_path) as conn:
             conn.row_factory = sqlite3.Row
 
             products = self._fetch_products(conn)
             product_map = self._push_products(products)
 
-            prices = self._fetch_prices(conn)
+            prices = self._fetch_prices(conn, only_date)
             self._push_prices(prices, product_map)
 
-            scrape_runs = self._fetch_runs(conn)
-            self._push_runs(scrape_runs)
+            scrape_runs = self._fetch_scrape_runs(conn, only_date)
+            self._push_scrape_runs(scrape_runs)
 
     def _fetch_products(self, conn: sqlite3.Connection) -> list[dict]:
-        """Fetch products from SQLite."""
-        cursor = conn.execute(
-            """
-            SELECT id, slug, name, url, volume_liters
-            FROM products
-            """
-        )
+        """Fetch products from SQLite. Tolerates older databases that
+        predate the volume_liters column."""
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(products)")}
+        select_cols = ["id", "slug", "name", "url", "image_url"]
+        if "volume_liters" in cols:
+            select_cols.append("volume_liters")
 
-        return [dict(row) for row in cursor.fetchall()]
+        cursor = conn.execute(f"SELECT {', '.join(select_cols)} FROM products")
+        rows = [dict(row) for row in cursor.fetchall()]
+        if "volume_liters" not in cols:
+            for row in rows:
+                row["volume_liters"] = None
+        return rows
 
-    def _fetch_runs(self, conn: sqlite3.Connection) -> list[dict]:
-        """Fetch scrape runs from SQLite."""
-        cursor = conn.execute(
-            """
-            SELECT id, started_at, finished_at,
-            scrape_date, products_discovered, products_skipped,
-            price_rows_recorded, status
-            FROM scrape_runs
-            """
-        )
-
-        return [dict(row) for row in cursor.fetchall()]
-
-    def _fetch_prices(self, conn: sqlite3.Connection) -> list[dict]:
-        """Fetch prices from SQLite."""
-        cursor = conn.execute(
-            """
+    def _fetch_prices(self, conn: sqlite3.Connection, only_date: str | None) -> list[dict]:
+        """Fetch prices from SQLite, optionally restricted to one scrape_date."""
+        query = """
             SELECT
                 product_id,
                 shop,
                 price,
+                promo,
+                cheapest,
+                discount,
                 scrape_date,
                 scraped_at
             FROM prices
-            """
-        )
+        """
+        params: tuple = ()
+        if only_date is not None:
+            query += " WHERE scrape_date = ?"
+            params = (only_date,)
 
+        cursor = conn.execute(query, params)
+        return [dict(row) for row in cursor.fetchall()]
+
+    def _fetch_scrape_runs(self, conn: sqlite3.Connection, only_date: str | None) -> list[dict]:
+        """Fetch scrape_runs from SQLite, optionally restricted to one scrape_date."""
+        # Older databases (before the scrape_runs table existed) won't have
+        # this table -- treat that as "nothing to push" rather than erroring.
+        table_exists = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='scrape_runs'"
+        ).fetchone()
+        if table_exists is None:
+            return []
+
+        query = """
+            SELECT started_at, finished_at, scrape_date, products_discovered,
+                   products_skipped, price_rows_recorded, status
+            FROM scrape_runs
+        """
+        params: tuple = ()
+        if only_date is not None:
+            query += " WHERE scrape_date = ?"
+            params = (only_date,)
+
+        cursor = conn.execute(query, params)
         return [dict(row) for row in cursor.fetchall()]
 
     def _push_products(self, products: list[dict]) -> dict[int, int]:
         """
         Push products and return SQLite ID -> Supabase ID mapping.
         """
-
         if not products:
             return {}
 
-        response = (
-            self.client.table("products")
-            .upsert(
-                [
-                    {
-                        "slug": product["slug"],
-                        "name": product["name"],
-                        "url": product["url"],
-                        "volume_liters": product["volume_liters"],
-                    }
-                    for product in products
-                ],
-                on_conflict="slug",
+        slug_to_supabase_id: dict[str, int] = {}
+
+        for chunk in _chunked(products, CHUNK_SIZE):
+            response = (
+                self.client.table("products")
+                .upsert(
+                    [
+                        {
+                            "slug": product["slug"],
+                            "name": product["name"],
+                            "url": product["url"],
+                            "image_url": product["image_url"],
+                            "volume_liters": product["volume_liters"],
+                        }
+                        for product in chunk
+                    ],
+                    on_conflict="slug",
+                )
+                .execute()
             )
-            .execute()
-        )
-
-        supabase_products = response.data
-
-        slug_to_supabase_id = {product["slug"]: product["id"] for product in supabase_products}
+            for row in response.data:
+                slug_to_supabase_id[row["slug"]] = row["id"]
 
         return {product["id"]: slug_to_supabase_id[product["slug"]] for product in products}
 
-    def _push_prices(
-        self,
-        prices: list[dict],
-        product_map: dict[int, int],
-    ) -> None:
+    def _push_prices(self, prices: list[dict], product_map: dict[int, int]) -> None:
         """Push prices to Supabase."""
-
         if not prices:
             return
 
-        payload = []
+        payload = [
+            {
+                "product_id": product_map[price["product_id"]],
+                "shop": price["shop"],
+                "price": price["price"],
+                "promo": bool(price["promo"]),
+                "cheapest": bool(price["cheapest"]),
+                "discount": price["discount"],
+                "scrape_date": price["scrape_date"],
+                "scraped_at": price["scraped_at"],
+            }
+            for price in prices
+        ]
 
-        for price in prices:
-            payload.append(
-                {
-                    "product_id": product_map[price["product_id"]],
-                    "shop": price["shop"],
-                    "price": price["price"],
-                    "scrape_date": price["scrape_date"],
-                    "scraped_at": price["scraped_at"],
-                }
+        for chunk in _chunked(payload, CHUNK_SIZE):
+            (
+                self.client.table("prices")
+                .upsert(chunk, on_conflict="product_id,shop,scrape_date")
+                .execute()
             )
 
-        (
-            self.client.table("prices")
-            .upsert(
-                payload,
-                on_conflict="product_id,shop,scrape_date",
-            )
-            .execute()
-        )
-
-    def _push_runs(
-        self,
-        runs: list[dict],
-    ) -> None:
-        """Push scrape runs to Supabase."""
-
-        if not runs:
+    def _push_scrape_runs(self, scrape_runs: list[dict]) -> None:
+        """Push scrape_runs to Supabase. started_at is unique per run, so
+        it's used as the conflict target (safe to re-push the same run)."""
+        if not scrape_runs:
             return
 
-        payload = []
-
-        for run in runs:
-            payload.append(
-                {
-                    "started_at": run["started_at"],
-                    "finished_at": run["finished_at"],
-                    "scrape_date": run["scrape_date"],
-                    "products_discovered": run["products_discovered"],
-                    "products_skipped": run["products_skipped"],
-                    "price_rows_recorded": run["price_rows_recorded"],
-                    "status": run["status"],
-                }
-            )
-
-        (
-            self.client.table("scrape_runs")
-            .upsert(
-                payload,
-                on_conflict="id",
-            )
-            .execute()
-        )
+        for chunk in _chunked(scrape_runs, CHUNK_SIZE):
+            (self.client.table("scrape_runs").upsert(chunk, on_conflict="started_at").execute())
 
 
-def push_sqlite_to_supabase(sqlite_path: str) -> None:
+def push_sqlite_to_supabase(sqlite_path: str, only_date: str | None = None) -> None:
     """
     Synchronize SQLite scraper database with Supabase.
 
     Args:
         sqlite_path: Path to local SQLite database.
+        only_date: if given (YYYY-MM-DD), restricts prices/scrape_runs sync
+            to that date (fast, for daily scheduled runs). If None, pushes
+            all history (slower, for the first sync or an occasional
+            full re-sync).
     """
     pusher = SupabasePusher(sqlite_path)
-    pusher.push()
+    pusher.push(only_date=only_date)
 
 
 if __name__ == "__main__":
-    print("Pushing local SQLite data to Supabase...")
-    push_sqlite_to_supabase("beer_prices.db")
-    print("Done.")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--db", default="beer_prices.db", help="Path to the local SQLite database")
+    parser.add_argument(
+        "--date",
+        default=None,
+        help=(
+            "Only push this scrape_date (YYYY-MM-DD), e.g. for the daily "
+            "scheduled run. Defaults to 'today'. Pass --date all to push "
+            "the FULL history instead (e.g. for the very first sync)."
+        ),
+    )
+    args = parser.parse_args()
+
+    if args.date == "all":
+        only_date = None
+    elif args.date is not None:
+        only_date = args.date
+    else:
+        only_date = date.today().isoformat()
+
+    push_sqlite_to_supabase(args.db, only_date=only_date)

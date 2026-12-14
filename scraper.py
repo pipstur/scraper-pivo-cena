@@ -14,7 +14,7 @@ What it does:
   - Saves everything into beer_prices.db, one row per (product, shop, date).
 
 Usage:
-    python3 scrape_beer.py
+    python3 scraper.py
 """
 
 import re
@@ -25,6 +25,10 @@ from datetime import date, datetime, timezone
 
 import requests
 from bs4 import BeautifulSoup
+from urllib.parse import urljoin
+
+SITE_ROOT = "https://cenoteka.rs"
+
 
 BASE_URL = "https://cenoteka.rs/pivo/"
 PAGE_URL_TEMPLATE = "https://cenoteka.rs/pivo/p/{page}/"
@@ -45,7 +49,7 @@ BASE_BACKOFF_SECONDS = 20
 
 # Data quality guardrails
 MIN_EXPECTED_PRODUCTS = 100  # if the listing scrape finds fewer than this, something's
-# probably broken (site changed, we got blocked, etc.) --
+# probably broken (site changed, we got blocked, etc.)
 # abort rather than silently writing a half-empty day.
 MIN_REASONABLE_PRICE = 10.0  # RSD. A parsed price outside this range is almost
 MAX_REASONABLE_PRICE = 3000.0  # certainly a parsing bug, not a real beer price.
@@ -53,11 +57,6 @@ MAX_REASONABLE_PRICE = 3000.0  # certainly a parsing bug, not a real beer price.
 SHOP_SLUG_FROM_IMG_RE = re.compile(r"shop-([a-z0-9]+)-")
 MULTIPACK_VOLUME_RE = re.compile(r"(\d+)\s*[xX]\s*(\d+(?:[.,]\d+)?)\s*(ml|l)\b")
 SINGLE_VOLUME_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(ml|l)\b")
-
-
-# ---------------------------------------------------------------------------
-# Fetching
-# ---------------------------------------------------------------------------
 
 
 def get_page_url(page_num: int) -> str:
@@ -111,11 +110,6 @@ def fetch_url(url: str) -> str | None:
     return None
 
 
-# ---------------------------------------------------------------------------
-# Parsing helpers
-# ---------------------------------------------------------------------------
-
-
 def parse_price(text: str):
     """'110,99' -> 110.99 ; ignores stray characters like 'RSD'."""
     cleaned = text.replace("RSD", "").strip()
@@ -143,6 +137,81 @@ def shop_slug_from_img(img_tag) -> str:
     return (img_tag.get("alt") or "").strip().lower().replace(" ", "-")
 
 
+def _has_class_ending_with(tag, suffix, prefix=None):
+    """
+    True if `tag` has a class like 'ComponentName-module__HASH__suffix'.
+    We match on prefix (component name) + suffix (semantic part) and
+    deliberately ignore the middle hash segment, since CSS-module hashes
+    are regenerated on every build and are NOT a stable thing to pin to.
+    """
+    classes = tag.get("class") or []
+    for c in classes:
+        if not c.endswith(suffix):
+            continue
+        if prefix is None or c.startswith(prefix):
+            return True
+    return False
+
+
+def parse_price_rows(rows) -> list[dict]:
+    """Given ShopPriceTable row divs, extract (shop, price, cheapest, promo).
+
+    Price normally lives in a <span class="...__price">. On promo rows the
+    visible price instead lives inside a <button class="PromoTip...__trigger">
+    (it opens a tooltip). We try the span first, but only *accept* it if it
+    actually yields a parseable number -- an empty/hidden __price span
+    (e.g. an a11y duplicate) must not block us from falling through to the
+    promo button.
+    """
+    results = []
+    for row in rows:
+        shop_img = row.find("img")
+
+        price = None
+        price_el = None
+        is_promo = False
+
+        for s in row.find_all("span"):
+            if _has_class_ending_with(s, "__price"):
+                candidate = parse_price(s.get_text(strip=True))
+                if candidate is not None:
+                    price, price_el = candidate, s
+                    break
+
+        if price is None:
+            btn = next(
+                (
+                    b
+                    for b in row.find_all("button")
+                    if _has_class_ending_with(b, "__trigger", "PromoTip")
+                ),
+                None,
+            )
+            if btn is not None:
+                price = parse_price(btn.get_text(strip=True))
+                price_el = btn
+                is_promo = price is not None
+
+        if shop_img is None or price is None:
+            continue
+        if not (MIN_REASONABLE_PRICE <= price <= MAX_REASONABLE_PRICE):
+            print(f"    ! skipping implausible price {price} RSD (outside sane range)")
+            continue
+
+        classes = price_el.get("class", [])
+        cheapest = any(c.endswith("__best") for c in classes)
+
+        results.append(
+            {
+                "shop": shop_slug_from_img(shop_img),
+                "price": price,
+                "cheapest": cheapest,
+                "promo": is_promo,
+            }
+        )
+    return results
+
+
 def parse_volume_liters(name: str) -> float | None:
     """
     Extracts total volume in liters from a product name, e.g.:
@@ -167,60 +236,63 @@ def parse_volume_liters(name: str) -> float | None:
     return None
 
 
-def parse_price_rows(rows) -> list[dict]:
-    """Given an iterable of '.row' elements each containing a shop img + a
-    .product_price div, extract (shop, price, cheapest, promo) dicts.
-    Prices outside a sane RSD range are dropped with a warning -- almost
-    certainly a parsing bug rather than a real price, and we'd rather skip
-    one data point than pollute the dataset with something like 0.01 RSD."""
-    results = []
-    for row in rows:
-        shop_img = row.find("img")
-        price_div = row.find("div", class_="product_price")
-        if shop_img is None or price_div is None:
-            continue
-        price = parse_price(price_div.get_text(strip=True))
-        if price is None:
-            continue
-        if not (MIN_REASONABLE_PRICE <= price <= MAX_REASONABLE_PRICE):
-            print(f"    ! skipping implausible price {price} RSD (outside sane range)")
-            continue
-        classes = price_div.get("class", [])
-        results.append(
-            {
-                "shop": shop_slug_from_img(shop_img),
-                "price": price,
-                "cheapest": "cheapest" in classes,
-                "promo": "promo_price" in classes,
-            }
-        )
-    return results
-
-
 def parse_listing_products(html: str) -> list[dict]:
     """Phase 1: parse a /pivo/ listing page into a list of product dicts.
     We only need slug/name/url/image/discount here -- prices always come
-    from each product's own detail page in phase 2, since that's the only
-    place the FULL shop list shows up."""
+    from each product's own detail page in phase 2."""
     soup = BeautifulSoup(html, "html.parser")
 
     products = []
-    for card in soup.select("div.product_wrap"):
-        info = card.select_one("div.product_info a")
-        if info is None:
+    cards = soup.find_all(
+        "article",
+        class_=lambda c: c
+        and _has_class_ending_with(
+            type("_", (), {"get": lambda self, *_: c})(), "__card", "ProductCompareCard"
+        ),
+    )
+    # (simpler/cleaner rewrite of the same lambda, avoids the dummy-object hack above)
+    cards = [
+        tag
+        for tag in soup.find_all("article")
+        if _has_class_ending_with(tag, "__card", "ProductCompareCard")
+    ]
+
+    for card in cards:
+        name_a = next(
+            (
+                a
+                for a in card.find_all("a")
+                if _has_class_ending_with(a, "__name", "ProductCompareCard")
+            ),
+            None,
+        )
+        if name_a is None:
             continue
 
-        name = info.get_text(strip=True)
-        url = info["href"]
+        url = urljoin(SITE_ROOT, name_a["href"])
         slug = url.rstrip("/").split("/")[-1]
 
+        name_span = next(
+            (s for s in name_a.find_all("span") if _has_class_ending_with(s, "__nameText")),
+            None,
+        )
+        name = name_span.get_text(strip=True) if name_span else name_a.get_text(strip=True)
+
         image = None
-        img = card.select_one("a.product_image img")
-        if img:
-            image = img.get("src")
+        img_wrap = next(
+            (a for a in card.find_all("a") if _has_class_ending_with(a, "__imageWrap")),
+            None,
+        )
+        if img_wrap:
+            img = img_wrap.find("img")
+            if img:
+                image = urljoin(SITE_ROOT, img.get("src"))
 
         discount = None
-        discount_tag = card.select_one(".product_savings span")
+        discount_tag = next(
+            (s for s in card.find_all("span") if _has_class_ending_with(s, "__discount")),
+            None,
+        )
         if discount_tag:
             discount = discount_tag.get_text(strip=True)
 
@@ -239,25 +311,46 @@ def parse_listing_products(html: str) -> list[dict]:
 
 def parse_detail_prices(html: str) -> list[dict]:
     """
-    Phase 2: parse a product's own page (/p/{slug}/) for its FULL price
-    comparison table. `prices_offline_col` wraps only this product's own
-    rows -- it deliberately does NOT reuse a selector like `.product_price`
-    on the whole page, because the "similar products" carousel further down
-    the same page reuses that exact same price-badge markup for OTHER
-    products, and we don't want to accidentally attribute their prices to
-    this one.
+    Phase 2: parse a product's own page for its full price comparison table.
+
+    New markup:
+        <div class="ShopPriceTable-module__pmKFJa__table">
+          <div class="ShopPriceTable-module__pmKFJa__row">
+            <span class="...__shop"><img alt="Mega Maxi" src="...shop-tempo-...png"></span>
+            <span class="...__right"><span class="...__price ...__best">82,99</span></span>
+          </div>
+          ...
+        </div>
     """
     soup = BeautifulSoup(html, "html.parser")
-    container = soup.select_one("div.prices_offline_col")
+    container = next(
+        (
+            d
+            for d in soup.find_all("div")
+            if _has_class_ending_with(d, "__table", "ShopPriceTable")
+        ),
+        None,
+    )
     if container is None:
         return []
-    rows = container.find_all("div", class_="row", recursive=False)
+
+    rows = [
+        d
+        for d in container.find_all("div", recursive=False)
+        if _has_class_ending_with(d, "__row", "ShopPriceTable")
+    ]
+
+    # Defensive fallback
+    if not rows:
+        rows = [
+            d
+            for d in container.find_all("div", recursive=True)
+            if _has_class_ending_with(d, "__row", "ShopPriceTable")
+        ]
+        if rows:
+            print("    ! price rows were nested deeper than expected -- used recursive fallback")
+
     return parse_price_rows(rows)
-
-
-# ---------------------------------------------------------------------------
-# Database
-# ---------------------------------------------------------------------------
 
 
 def init_db(conn: sqlite3.Connection):
@@ -360,11 +453,6 @@ def upsert_price(
         """,
         (product_id, shop, price, promo, cheapest, discount, scrape_date, scraped_at),
     )
-
-
-# ---------------------------------------------------------------------------
-# Main
-# ---------------------------------------------------------------------------
 
 
 def main():
