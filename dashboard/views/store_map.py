@@ -153,7 +153,7 @@ with col_detail:
     st.html(
         ui.tiles(
             [
-                ui.tile("Indeks cena", index_text, "100 = prosek tržišta", "lanci"),
+                ui.tile("Indeks cena", index_text, "100 = prosek tržišta", ui.page_url("lanci")),
                 ui.tile("Najjeftiniji za", f"{row.n_cheapest} <small>piva</small>"),
             ]
         )

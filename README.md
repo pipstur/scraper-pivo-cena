@@ -9,6 +9,7 @@ It has three parts:
 3. **Dashboard** (`app.py`, `dashboard/`): a Streamlit app in Serbian that reads from Supabase. It has four pages:
    - **Danas**: today's cheapest beers as cards, with search, size and chain filters, and the change over the last 7 days.
    - **Pivo**: one beer's prices at every chain today, plus its price history. You can link straight to a beer with `/pivo?beer=<slug>`.
+   - **Korpa**: a shopping list. Add the beers you buy and see which chain is cheapest for the whole list, which chains are missing something, the best way to split it across two chains, and the cheapest possible split. The list is kept in the URL, so a bookmark or a shared link brings it back.
    - **Lanci**: how each chain's prices compare to the market average, and each chain's best deals.
    - **Mapa**: every store of a chain on a map (about 1,900 stores from OpenStreetMap), with the store's address, a Google Maps link, and the chain's cheapest beers.
 
@@ -94,6 +95,15 @@ Query results are cached for an hour. To see a fresh push straight away, use **C
 
 Cron runs whatever code is in this folder at that moment. If you develop in the same folder, avoid switching branches or editing `run_daily.sh` around the scheduled time. Better still, run cron from a separate clone that only pulls `main`.
 
+## Tests
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+The tests cover the shopping list math (`tests/test_basket.py`).
+
 ## Project layout
 
 ```
@@ -109,7 +119,8 @@ database/
   supabase_backend.py  # Supabase reads for the dashboard
 app.py                 # dashboard entry point: theme, navigation
 dashboard/
-  views/               # one file per page (danas, pivo, lanci, mapa)
+  views/               # one file per page (danas, pivo, korpa, lanci, mapa)
+  basket.py            # shopping list: url state and per-chain totals
   data.py              # per-beer and per-chain calculations
   components.py        # HTML cards, tiles and lists
   theme.py, style.css  # colors (light and dark) and styling

@@ -384,3 +384,49 @@ a.pc-row:hover .pc-row-label {
     font-size: 1.9rem;
   }
 }
+
+/* Shopping list */
+.pc-basket-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: inherit;
+  text-decoration: none !important;
+  min-width: 0;
+}
+.pc-basket-item .pc-img {
+  width: 40px;
+  height: 40px;
+  flex: none;
+  border-radius: 8px;
+}
+.pc-basket-item:hover .pc-name {
+  color: var(--pc-accent);
+}
+.pc-split {
+  margin-bottom: 10px;
+}
+.pc-split-head {
+  display: flex;
+  justify-content: space-between;
+  font-weight: 650;
+  padding: 10px 0 6px;
+  border-bottom: 1px solid var(--pc-border);
+}
+.pc-split-head a {
+  color: var(--pc-text);
+  text-decoration: none;
+}
+.pc-split-head a:hover {
+  color: var(--pc-accent);
+}
+.pc-muted {
+  color: var(--pc-muted);
+}
+/* Basket rows: keep name / quantity / remove on one line, let the name shrink */
+[class*="st-key-item_"] {
+  flex-wrap: nowrap !important;
+}
+[class*="st-key-item_"] > div {
+  min-width: 0;
+}
