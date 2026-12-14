@@ -1,4 +1,5 @@
 import plotly.graph_objects as go
+from geopy.exc import GeopyError
 import streamlit as st
 from streamlit_plotly_events import plotly_events
 
@@ -7,13 +8,15 @@ import rootutils
 rootutils.setup_root(__file__, indicator=".gitignore", pythonpath=True)
 
 from database.supabase_backend import (
-    SupabaseDatabase,
+    DEFAULT_COORDS,
+    connect_or_stop,
     get_shop_coords,
-    shop_display_name,
+    load_all_shops,
+    load_available_dates,
+    load_top_cheapest_for_shop,
     maps_search_url,
+    shop_display_name,
 )
-
-db = SupabaseDatabase()
 
 st.set_page_config(
     page_title="Beer Prices - Store Map",
@@ -29,21 +32,18 @@ st.caption(
     " same across all branches, there may be exceptions."
 )
 
-try:
-    db.check_connection()
-except FileNotFoundError as e:
-    st.error(str(e))
-    st.stop()
+connect_or_stop()
 
 
-latest_date = db.get_latest_date()
+dates = load_available_dates()
+latest_date = dates[0] if dates else None
 
 if latest_date is None:
     st.warning("No price data yet. Run the scraper first.")
     st.stop()
 
 
-shops = db.get_all_shops()
+shops = load_all_shops()
 
 if not shops:
     st.warning("No shops found.")
@@ -55,14 +55,25 @@ lons = []
 names = []
 slugs = []
 
+unlocated = []
+
 for shop in shops:
-    lat, lon = get_shop_coords(shop)
+    try:
+        lat, lon = get_shop_coords(shop)
+    except GeopyError:
+        lat, lon = DEFAULT_COORDS
+        unlocated.append(shop_display_name(shop))
 
     lats.append(lat)
     lons.append(lon)
     names.append(shop_display_name(shop))
     slugs.append(shop)
 
+if unlocated:
+    st.warning(
+        "Couldn't look up the location of: " + ", ".join(unlocated) + ". "
+        "They're shown at the center of Serbia; reload the page to try again."
+    )
 
 col_map, col_detail = st.columns([2, 1])
 
@@ -117,7 +128,7 @@ display_to_slug = dict(zip(names, slugs))
 if clicked:
     # User clicked marker
     chosen_slug = clicked[0]["customdata"]
-    chosen_display = db.shop_display_name(chosen_slug)
+    chosen_display = shop_display_name(chosen_slug)
 
 else:
     # Default / dropdown fallback
@@ -143,7 +154,7 @@ with col_detail:
 
     st.markdown(f"### {chosen_display} — cheapest today ({latest_date})")
 
-    top5 = db.get_top_cheapest_for_shop(
+    top5 = load_top_cheapest_for_shop(
         chosen_slug,
         latest_date,
         n=10,
